@@ -40,7 +40,7 @@ get-debloated-pkgs --add-common --prefer-nano intel-media-driver-mini
 REPOS_SOURCE=https://repo.dec05eba.com
 PATCHES_DIR=$(cd "$(dirname "$0")" && pwd)/patches
 if [ ! -d "$PATCHES_DIR" ]; then
-	echo "Missing patches directory: $PATCHES_DIR"
+	>&2 echo "Missing patches directory: $PATCHES_DIR"
 	exit 1
 fi
 
