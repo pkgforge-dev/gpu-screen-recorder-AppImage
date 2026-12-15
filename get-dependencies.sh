@@ -38,6 +38,7 @@ get-debloated-pkgs --add-common --prefer-nano intel-media-driver-mini
 
 # build each gpu-screen-recorder binary manually
 REPOS_SOURCE=https://repo.dec05eba.com
+PATCHES_DIR=$PWD/patches
 
 build_gsr_bin() (
 	repo=$1
@@ -52,6 +53,11 @@ build_gsr_bin() (
 	TAG=$(git tag --sort=-v:refname | grep -vi 'rc\|alpha\|beta' | head -1)
 	git checkout "$TAG"
 
+	for p in "$PATCHES_DIR"/"$repo"/*.patch; do
+		[ -f "$p" ] || continue
+		git apply --verbose "$p"
+	done
+
 	meson setup build --prefix=/usr --libdir=lib --buildtype=release "$@"
 	meson compile -C build
 	meson install -C build
@@ -61,8 +67,10 @@ build_gsr_bin() (
 	fi
 )
 
-build_gsr_bin gpu-screen-recorder -Dsystemd=false -Dcapabilities=false -Dffmpeg_static=true
+build_gsr_bin gpu-screen-recorder -Dsystemd=false -Dcapabilities=false \
+	-Dffmpeg_shared=true -Dffmpeg_decoding=true
 build_gsr_bin gpu-screen-recorder-notification
-build_gsr_bin gpu-screen-recorder-ui
+# quick-sharun can't deploy /usr/libexec, install the gsr-ui tools to /usr/lib
+build_gsr_bin gpu-screen-recorder-ui --libexecdir=lib
 build_gsr_bin gpu-screen-recorder-gtk
 

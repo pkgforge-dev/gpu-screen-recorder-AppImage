@@ -1,0 +1,123 @@
+Find resources, tools and icons relative to the executable (/proc/self/exe)
+instead of using a prefix hardcoded at build time.
+
+diff --git a/include/exe_relative_path.h b/include/exe_relative_path.h
+new file mode 100644
+index 0000000..da208be
+--- /dev/null
++++ b/include/exe_relative_path.h
+@@ -0,0 +1,42 @@
++#ifndef GSR_EXE_RELATIVE_PATH_H
++#define GSR_EXE_RELATIVE_PATH_H
++
++#include <limits.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++/*
++  Writes the absolute path of "<directory of the running executable>/../<relative_path>" to |output|.
++  The executable is found with /proc/self/exe, so the install prefix can be anywhere and
++  the files are still found as long as the layout inside the prefix (bin, lib, share) is kept.
++  Returns 0 on success and -1 if the path can't be resolved or doesn't exist.
++*/
++static inline int gsr_get_exe_relative_path(const char *relative_path, char *output, size_t output_size) {
++    char exe_path[PATH_MAX];
++    const ssize_t exe_path_size = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1);
++    if(exe_path_size <= 0)
++        return -1;
++    exe_path[exe_path_size] = '\0';
++
++    char *last_slash = strrchr(exe_path, '/');
++    if(!last_slash)
++        return -1;
++    *last_slash = '\0';
++
++    char path[PATH_MAX];
++    if(snprintf(path, sizeof(path), "%s/../%s", exe_path, relative_path) >= (int)sizeof(path))
++        return -1;
++
++    char resolved_path[PATH_MAX];
++    if(!realpath(path, resolved_path))
++        return -1;
++
++    if(snprintf(output, output_size, "%s", resolved_path) >= (int)output_size)
++        return -1;
++
++    return 0;
++}
++
++#endif /* GSR_EXE_RELATIVE_PATH_H */
+diff --git a/meson.build b/meson.build
+index b21b6f8..acc26b5 100644
+--- a/meson.build
++++ b/meson.build
+@@ -26,7 +26,11 @@ dep = [
+ 
+ prefix = get_option('prefix')
+ datadir = get_option('datadir')
++if datadir.startswith('/')
++    error('datadir has to be relative to the prefix, the resources are found relative to the executable')
++endif
+ gsr_notify_resources_path = join_paths(prefix, datadir, 'gsr-notify')
++gsr_notify_resources_relative_path = join_paths(datadir, 'gsr-notify')
+ licenses_path = join_paths(prefix, datadir, 'licenses', 'gpu-screen-recorder-notification')
+ 
+ executable(
+@@ -34,7 +38,7 @@ executable(
+     src,
+     install : true,
+     dependencies : dep,
+-    cpp_args : '-DGSR_NOTIFY_RESOURCES_PATH="' + gsr_notify_resources_path + '"',
++    cpp_args : '-DGSR_NOTIFY_RESOURCES_RELATIVE_PATH="' + gsr_notify_resources_relative_path + '"',
+ )
+ 
+ install_subdir('images', install_dir : gsr_notify_resources_path)
+diff --git a/src/main.cpp b/src/main.cpp
+index 0fca00a..48622a6 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -1,5 +1,6 @@
+ #include "../include/WaylandHostBridge.hpp"
+ #include "../include/RectangleRenderer.hpp"
++#include "../include/exe_relative_path.h"
+ #include <mglpp/mglpp.hpp>
+ #include <mglpp/window/Window.hpp>
+ #include <mglpp/window/Event.hpp>
+@@ -140,8 +141,8 @@ static void usage() {
+     fprintf(stderr, "Examples:\n");
+     fprintf(stderr, "  gsr-notify --text 'Recording has started' --timeout 3.0\n");
+     fprintf(stderr, "  gsr-notify --text 'Recording has started' --timeout 3.0 --icon record\n");
+-    fprintf(stderr, "  gsr-notify --text 'Recording has started' --timeout 3.0 --icon '/usr/share/gsr-notify/images/record.png'\n");
+-    fprintf(stderr, "  gsr-notify --text 'Recording has started' --timeout 3.0 --icon '/usr/share/gsr-notify/images/record.png' --bg-color FF0000 --icon-color FF0000\n");
++    fprintf(stderr, "  gsr-notify --text 'Recording has started' --timeout 3.0 --icon '/path/to/record.png'\n");
++    fprintf(stderr, "  gsr-notify --text 'Recording has started' --timeout 3.0 --icon '/path/to/record.png' --bg-color FF0000 --icon-color FF0000\n");
+     exit(1);
+ }
+ 
+@@ -612,14 +613,22 @@ int main(int argc, char **argv) {
+     signal(SIGINT, sigint_handler);
+     signal(SIGTERM, sigint_handler);
+ 
+-    const std::string resources_path = GSR_NOTIFY_RESOURCES_PATH "/";
+-
+     if(argc == 1)
+         usage();
+ 
+     if(argc == 2 && (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0))
+         usage();
+ 
++    std::string resources_path;
++    {
++        char path[PATH_MAX];
++        if(gsr_get_exe_relative_path(GSR_NOTIFY_RESOURCES_RELATIVE_PATH, path, sizeof(path)) != 0) {
++            fprintf(stderr, "gsr-notify: error: failed to find the resources directory (../%s relative to the executable)\n", GSR_NOTIFY_RESOURCES_RELATIVE_PATH);
++            return 1;
++        }
++        resources_path = std::string(path) + "/";
++    }
++
+     std::map<std::string, const char*> args = {
+         {"--text", nullptr},
+         {"--timeout", nullptr},

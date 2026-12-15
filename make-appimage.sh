@@ -18,6 +18,7 @@ export URUNTIME_PRELOAD=1
 quick-sharun \
 	/usr/bin/gpu-screen-recorder* \
 	/usr/bin/gsr-*                \
+	/usr/lib/gsr-ui               \
 	/usr/bin/getcap               \
 	/usr/bin/setcap               \
 	/usr/lib/libturbojpeg.so*
