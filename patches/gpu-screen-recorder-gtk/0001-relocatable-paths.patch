@@ -1,0 +1,149 @@
+Find resources, tools and icons relative to the executable (/proc/self/exe)
+instead of using a prefix hardcoded at build time.
+
+diff --git a/meson.build b/meson.build
+index 70eb324..72a7c31 100644
+--- a/meson.build
++++ b/meson.build
+@@ -20,14 +20,18 @@ dep = [
+ 
+ prefix = get_option('prefix')
+ datadir = get_option('datadir')
++if datadir.startswith('/')
++    error('datadir has to be relative to the prefix, the icons are found relative to the executable')
++endif
+ icons_path = join_paths(prefix, datadir, 'icons')
++icons_relative_path = join_paths(datadir, 'icons')
+ 
+ executable('gpu-screen-recorder-gtk',
+     src,
+     dependencies : dep,
+     install : true,
+     cpp_args : [
+-        '-DGSR_ICONS_PATH="' + icons_path + '"',
++        '-DGSR_ICONS_RELATIVE_PATH="' + icons_relative_path + '"',
+         '-DGSR_VERSION="' + meson.project_version() + '"'
+     ]
+ )
+diff --git a/src/exe_relative_path.h b/src/exe_relative_path.h
+new file mode 100644
+index 0000000..da208be
+--- /dev/null
++++ b/src/exe_relative_path.h
+@@ -0,0 +1,42 @@
++#ifndef GSR_EXE_RELATIVE_PATH_H
++#define GSR_EXE_RELATIVE_PATH_H
++
++#include <limits.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++/*
++  Writes the absolute path of "<directory of the running executable>/../<relative_path>" to |output|.
++  The executable is found with /proc/self/exe, so the install prefix can be anywhere and
++  the files are still found as long as the layout inside the prefix (bin, lib, share) is kept.
++  Returns 0 on success and -1 if the path can't be resolved or doesn't exist.
++*/
++static inline int gsr_get_exe_relative_path(const char *relative_path, char *output, size_t output_size) {
++    char exe_path[PATH_MAX];
++    const ssize_t exe_path_size = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1);
++    if(exe_path_size <= 0)
++        return -1;
++    exe_path[exe_path_size] = '\0';
++
++    char *last_slash = strrchr(exe_path, '/');
++    if(!last_slash)
++        return -1;
++    *last_slash = '\0';
++
++    char path[PATH_MAX];
++    if(snprintf(path, sizeof(path), "%s/../%s", exe_path, relative_path) >= (int)sizeof(path))
++        return -1;
++
++    char resolved_path[PATH_MAX];
++    if(!realpath(path, resolved_path))
++        return -1;
++
++    if(snprintf(output, output_size, "%s", resolved_path) >= (int)output_size)
++        return -1;
++
++    return 0;
++}
++
++#endif /* GSR_EXE_RELATIVE_PATH_H */
+diff --git a/src/main.cpp b/src/main.cpp
+index 8b6598b..c4cbb26 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -1,6 +1,7 @@
+ #include "config.hpp"
+ extern "C" {
+ #include "global_shortcuts.h"
++#include "exe_relative_path.h"
+ }
+ #include <gtk/gtk.h>
+ #include <gdk/gdkx.h>
+@@ -358,26 +359,40 @@ static const Container supported_containers[] = {
+     { "hls", "m3u8" }
+ };
+ 
++// Returns the path to the icon file, or the icon name if the file can't be found
++static const char* get_tray_icon_file_path(const char *icon_name, char *output, size_t output_size) {
++    char relative_path[PATH_MAX];
++    snprintf(relative_path, sizeof(relative_path), GSR_ICONS_RELATIVE_PATH "/hicolor/32x32/status/%s.png", icon_name);
++    if(gsr_get_exe_relative_path(relative_path, output, output_size) != 0) {
++        fprintf(stderr, "Error: failed to find the tray icon ../%s relative to the executable\n", relative_path);
++        return icon_name;
++    }
++    return output;
++}
++
+ // Dumb hacks below!! why dont these fking paths work outside flatpak.. except in kde. TODO: fix this!
+ static const char* get_tray_idle_icon_name() {
++    static char icon_path[PATH_MAX];
+     if(flatpak)
+         return "com.dec05eba.gpu_screen_recorder.tray-idle";
+     else
+-        return "/usr/share/icons/hicolor/32x32/status/com.dec05eba.gpu_screen_recorder.tray-idle.png";
++        return get_tray_icon_file_path("com.dec05eba.gpu_screen_recorder.tray-idle", icon_path, sizeof(icon_path));
+ }
+ 
+ static const char* get_tray_recording_icon_name() {
++    static char icon_path[PATH_MAX];
+     if(flatpak)
+         return "com.dec05eba.gpu_screen_recorder.tray-recording";
+     else
+-        return "/usr/share/icons/hicolor/32x32/status/com.dec05eba.gpu_screen_recorder.tray-recording.png";
++        return get_tray_icon_file_path("com.dec05eba.gpu_screen_recorder.tray-recording", icon_path, sizeof(icon_path));
+ }
+ 
+ static const char* get_tray_paused_icon_name() {
++    static char icon_path[PATH_MAX];
+     if(flatpak)
+         return "com.dec05eba.gpu_screen_recorder.tray-paused";
+     else
+-        return "/usr/share/icons/hicolor/32x32/status/com.dec05eba.gpu_screen_recorder.tray-paused.png";
++        return get_tray_icon_file_path("com.dec05eba.gpu_screen_recorder.tray-paused", icon_path, sizeof(icon_path));
+ }
+ 
+ static bool is_program_installed(const StringView program_name) {
+@@ -4458,12 +4473,11 @@ static void activate(GtkApplication *app, gpointer) {
+     gtk_window_set_resizable(GTK_WINDOW(window), false);
+ 
+     GtkIconTheme *icon_theme = gtk_icon_theme_get_default();
+-#ifdef GSR_ICONS_PATH
+-    const char *icon_path = GSR_ICONS_PATH;
+-#else
+-    const char *icon_path = "/usr/share/icons";
+-#endif
+-    gtk_icon_theme_prepend_search_path(icon_theme, icon_path);
++    char icon_path[PATH_MAX] = "";
++    if(gsr_get_exe_relative_path(GSR_ICONS_RELATIVE_PATH, icon_path, sizeof(icon_path)) == 0)
++        gtk_icon_theme_prepend_search_path(icon_theme, icon_path);
++    else
++        fprintf(stderr, "Error: failed to find the icons directory (../%s relative to the executable)\n", GSR_ICONS_RELATIVE_PATH);
+ 
+     const char *icon_name = "com.dec05eba.gpu_screen_recorder";
+     if(!gtk_icon_theme_has_icon(icon_theme, icon_name))

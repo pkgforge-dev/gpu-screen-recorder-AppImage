@@ -1,0 +1,14 @@
+Build ffmpeg with --enable-small, it makes libavcodec about 3 MiB smaller.
+
+diff --git a/extra/ffmpeg/build.sh b/extra/ffmpeg/build.sh
+index 5b8438f..ba1e54e 100755
+--- a/extra/ffmpeg/build.sh
++++ b/extra/ffmpeg/build.sh
+@@ -269,6 +269,7 @@ case $library in
+         set -- --cc="$CC" \
+             --pkg-config-flags=--static \
+             --disable-debug \
++            --enable-small \
+             --disable-everything \
+             --disable-autodetect \
+             --disable-programs \

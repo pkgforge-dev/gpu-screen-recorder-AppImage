@@ -1,0 +1,285 @@
+Find resources, tools and icons relative to the executable (/proc/self/exe)
+instead of using a prefix hardcoded at build time.
+
+diff --git a/include/exe_relative_path.h b/include/exe_relative_path.h
+new file mode 100644
+index 0000000..da208be
+--- /dev/null
++++ b/include/exe_relative_path.h
+@@ -0,0 +1,42 @@
++#ifndef GSR_EXE_RELATIVE_PATH_H
++#define GSR_EXE_RELATIVE_PATH_H
++
++#include <limits.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++/*
++  Writes the absolute path of "<directory of the running executable>/../<relative_path>" to |output|.
++  The executable is found with /proc/self/exe, so the install prefix can be anywhere and
++  the files are still found as long as the layout inside the prefix (bin, lib, share) is kept.
++  Returns 0 on success and -1 if the path can't be resolved or doesn't exist.
++*/
++static inline int gsr_get_exe_relative_path(const char *relative_path, char *output, size_t output_size) {
++    char exe_path[PATH_MAX];
++    const ssize_t exe_path_size = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1);
++    if(exe_path_size <= 0)
++        return -1;
++    exe_path[exe_path_size] = '\0';
++
++    char *last_slash = strrchr(exe_path, '/');
++    if(!last_slash)
++        return -1;
++    *last_slash = '\0';
++
++    char path[PATH_MAX];
++    if(snprintf(path, sizeof(path), "%s/../%s", exe_path, relative_path) >= (int)sizeof(path))
++        return -1;
++
++    char resolved_path[PATH_MAX];
++    if(!realpath(path, resolved_path))
++        return -1;
++
++    if(snprintf(output, output_size, "%s", resolved_path) >= (int)output_size)
++        return -1;
++
++    return 0;
++}
++
++#endif /* GSR_EXE_RELATIVE_PATH_H */
+diff --git a/meson.build b/meson.build
+index e4aa23e..80e89a0 100644
+--- a/meson.build
++++ b/meson.build
+@@ -112,19 +112,30 @@ mglpp_dep = mglpp_proj.get_variable('mglpp_dep')
+ 
+ prefix = get_option('prefix')
+ datadir = get_option('datadir')
++libexecdir = get_option('libexecdir')
++if datadir.startswith('/') or libexecdir.startswith('/')
++    error('datadir and libexecdir have to be relative to the prefix, the resources and tools are found relative to the executable')
++endif
++
+ gsr_ui_resources_path = join_paths(prefix, datadir, 'gsr-ui')
++gsr_ui_resources_relative_path = join_paths(datadir, 'gsr-ui')
+ 
+-libexecdir = get_option('libexecdir')
+ gsr_ui_tools_install_path = join_paths(libexecdir, 'gsr-ui')
+-gsr_ui_tools_path = join_paths(prefix, gsr_ui_tools_install_path)
++
++# the tools are installed in <prefix>/<libexecdir>/gsr-ui, which is deeper than <prefix>/bin,
++# so they have to go up more levels than gsr-ui to get to the prefix
++gsr_ui_tools_to_prefix = ''
++foreach level : range(gsr_ui_tools_install_path.split('/').length() - 1)
++    gsr_ui_tools_to_prefix += '../'
++endforeach
+ licenses_path = join_paths(prefix, datadir, 'licenses', 'gpu-screen-recorder-ui')
+ icons_path = join_paths(prefix, datadir, 'icons')
+ 
+ add_project_arguments('-DGSR_UI_VERSION="' + meson.project_version() + '"', language: ['c', 'cpp'])
+ add_project_arguments('-DGSR_FLATPAK_VERSION="7.0.1"', language: ['c', 'cpp'])
+ 
+-add_project_arguments('-DKWIN_HELPER_SCRIPT_PATH="' + gsr_ui_resources_path + '/gsrkwinhelper.js"', language: ['c', 'cpp'])
+-add_project_arguments('-DGNOME_EXTENSION_SOURCE_DIR="' + gsr_ui_resources_path + '/gnome-extension"', language: ['c', 'cpp'])
++add_project_arguments('-DKWIN_HELPER_SCRIPT_RELATIVE_PATH="' + gsr_ui_tools_to_prefix + gsr_ui_resources_relative_path + '/gsrkwinhelper.js"', language: ['c', 'cpp'])
++add_project_arguments('-DGNOME_EXTENSION_SOURCE_RELATIVE_DIR="' + gsr_ui_tools_to_prefix + gsr_ui_resources_relative_path + '/gnome-extension"', language: ['c', 'cpp'])
+ 
+ executable(
+     meson.project_name(),
+@@ -147,8 +158,8 @@ executable(
+         dependency('pangoft2'),
+     ],
+     cpp_args : [
+-        '-DGSR_UI_RESOURCES_PATH="' + gsr_ui_resources_path + '"',
+-        '-DGSR_UI_TOOLS_PATH="' + gsr_ui_tools_path + '"',
++        '-DGSR_UI_RESOURCES_RELATIVE_PATH="' + gsr_ui_resources_relative_path + '"',
++        '-DGSR_UI_TOOLS_RELATIVE_PATH="' + gsr_ui_tools_install_path + '"',
+     ],
+ )
+ 
+diff --git a/src/App.cpp b/src/App.cpp
+index 134d488..868755b 100644
+--- a/src/App.cpp
++++ b/src/App.cpp
+@@ -1,4 +1,5 @@
+ #include "../include/App.hpp"
++#include "../include/exe_relative_path.h"
+ #include "../include/OverlayUi.hpp"
+ #include "../include/WindowedUi.hpp"
+ #include "../include/Theme.hpp"
+@@ -894,7 +895,12 @@ namespace gsr {
+     }
+ 
+     std::string App::get_tool_path(const char *tool_name) const {
+-        return std::string(GSR_UI_TOOLS_PATH "/") + tool_name;
++        char tools_path[PATH_MAX];
++        if(gsr_get_exe_relative_path(GSR_UI_TOOLS_RELATIVE_PATH, tools_path, sizeof(tools_path)) != 0) {
++            fprintf(stderr, "Error: failed to find the tools directory (../%s relative to the executable)\n", GSR_UI_TOOLS_RELATIVE_PATH);
++            return "";
++        }
++        return std::string(tools_path) + "/" + tool_name;
+     }
+ 
+     void App::on_video_edit_finished(const VideoEditorFinishedJob &finished_job) {
+diff --git a/src/main.cpp b/src/main.cpp
+index 085f485..63e9eb0 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -8,6 +8,7 @@
+ #include "../include/Tray/Tray.hpp"
+ #include "../include/Translation.hpp"
+ #include "../include/WaylandHostBridge.hpp"
++#include "../include/exe_relative_path.h"
+ 
+ #include <wayland-client.h>
+ #include <signal.h>
+@@ -161,7 +162,15 @@ int main(int argc, char **argv) {
+     mallopt(M_MMAP_THRESHOLD, 65536);
+ #endif
+ 
+-    const std::string resources_path = GSR_UI_RESOURCES_PATH "/";
++    std::string resources_path;
++    {
++        char path[PATH_MAX];
++        if(gsr_get_exe_relative_path(GSR_UI_RESOURCES_RELATIVE_PATH, path, sizeof(path)) != 0) {
++            fprintf(stderr, "Error: failed to find the resources directory (../%s relative to the executable)\n", GSR_UI_RESOURCES_RELATIVE_PATH);
++            return 1;
++        }
++        resources_path = std::string(path) + "/";
++    }
+ 
+     std::optional<gsr::Config> config = read_config(gsr::SupportedCaptureOptions{});
+     gsr::Translation::instance().init((resources_path + "translations/").c_str(), config.has_value() ? config.value().main_config.language.c_str() : nullptr);
+diff --git a/tools/gsr-gnome-helper/main.cpp b/tools/gsr-gnome-helper/main.cpp
+index 693b987..52493e9 100644
+--- a/tools/gsr-gnome-helper/main.cpp
++++ b/tools/gsr-gnome-helper/main.cpp
+@@ -1,3 +1,4 @@
++#include "../../include/exe_relative_path.h"
+ #include <dbus/dbus.h>
+ #include <unistd.h>
+ #include <stdlib.h>
+@@ -184,14 +185,18 @@ public:
+         std::cerr << "Info: gsr-gnome-helper: DBus server initialized on com.dec05eba.gpu_screen_recorder\n";
+ 
+         const bool inside_flatpak = access("/app/manifest.json", F_OK) == 0;
+-        const char *source_dir =
+-            !inside_flatpak
+-            ? GNOME_EXTENSION_SOURCE_DIR
+-            : "/var/lib/flatpak/app/com.dec05eba.gpu_screen_recorder/current/active/files/share/gsr-ui/gnome-extension";
+-
+-        const bool installed = inside_flatpak
++        char source_dir_buffer[PATH_MAX];
++        const char *source_dir = nullptr;
++        if(inside_flatpak)
++            source_dir = "/var/lib/flatpak/app/com.dec05eba.gpu_screen_recorder/current/active/files/share/gsr-ui/gnome-extension";
++        else if(gsr_get_exe_relative_path(GNOME_EXTENSION_SOURCE_RELATIVE_DIR, source_dir_buffer, sizeof(source_dir_buffer)) == 0)
++            source_dir = source_dir_buffer;
++        else
++            std::cerr << "Warning: gsr-gnome-helper: failed to find the extension (<executable directory>/../" << GNOME_EXTENSION_SOURCE_RELATIVE_DIR << ")\n";
++
++        const bool installed = source_dir && (inside_flatpak
+             ? install_extension_via_host(source_dir)
+-            : install_extension(source_dir, get_extension_install_dir());
++            : install_extension(source_dir, get_extension_install_dir()));
+         if(!installed)
+             std::cerr << "Warning: gsr-gnome-helper: extension install failed\n";
+ 
+diff --git a/tools/gsr-kwin-helper/main.cpp b/tools/gsr-kwin-helper/main.cpp
+index f41b2f9..c4dc79d 100644
+--- a/tools/gsr-kwin-helper/main.cpp
++++ b/tools/gsr-kwin-helper/main.cpp
+@@ -1,3 +1,4 @@
++#include "../../include/exe_relative_path.h"
+ #include <dbus/dbus.h>
+ #include <unistd.h>
+ #include <iostream>
+@@ -64,15 +65,21 @@ public:
+ 
+         const bool inside_flatpak = access("/app/manifest.json", F_OK) == 0;
+ 
+-        const char *helper_path =
+-            !inside_flatpak 
+-            ? KWIN_HELPER_SCRIPT_PATH 
+-            : "/var/lib/flatpak/app/com.dec05eba.gpu_screen_recorder/current/active/files/share/gsr-ui/gsrkwinhelper.js";
++        char helper_path_buffer[PATH_MAX];
++        const char *helper_path = nullptr;
++        if (inside_flatpak)
++            helper_path = "/var/lib/flatpak/app/com.dec05eba.gpu_screen_recorder/current/active/files/share/gsr-ui/gsrkwinhelper.js";
++        else if (gsr_get_exe_relative_path(KWIN_HELPER_SCRIPT_RELATIVE_PATH, helper_path_buffer, sizeof(helper_path_buffer)) == 0)
++            helper_path = helper_path_buffer;
+ 
+-        std::cerr << "Info: gsr-kwin-helper: KWin script path: " << helper_path << std::endl;
++        if (!helper_path) {
++            std::cerr << "Warning: gsr-kwin-helper: failed to find the KWin script (<executable directory>/../" << KWIN_HELPER_SCRIPT_RELATIVE_PATH << ")\n";
++        } else {
++            std::cerr << "Info: gsr-kwin-helper: KWin script path: " << helper_path << std::endl;
+ 
+-        if (!load_kwin_script(connection, helper_path)) {
+-            std::cerr << "Warning: gsr-kwin-helper: failed to load KWin script\n";
++            if (!load_kwin_script(connection, helper_path)) {
++                std::cerr << "Warning: gsr-kwin-helper: failed to load KWin script\n";
++            }
+         }
+ 
+         return true;
+diff --git a/tools/gsr-video-editor/src/gpu_names.c b/tools/gsr-video-editor/src/gpu_names.c
+index 026b324..e479359 100644
+--- a/tools/gsr-video-editor/src/gpu_names.c
++++ b/tools/gsr-video-editor/src/gpu_names.c
+@@ -1,6 +1,7 @@
+ #include "gpu_names.h"
+ 
+ #include <ctype.h>
++#include <limits.h>
+ #include <stdbool.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -18,10 +19,10 @@ typedef struct {
+     char device[PCI_NAME_MAX];
+ } pci_names;
+ 
+-static const char *pci_ids_paths[] = {
+-    "/usr/share/hwdata/pci.ids",
+-    "/usr/share/misc/pci.ids",
+-    "/usr/share/pci.ids",
++static const char *pci_ids_subpaths[] = {
++    "hwdata/pci.ids",
++    "misc/pci.ids",
++    "pci.ids",
+ };
+ 
+ static const vendor_name short_vendor_names[] = {
+@@ -31,10 +32,26 @@ static const vendor_name short_vendor_names[] = {
+ };
+ 
+ static FILE *open_pci_ids(void) {
+-    for (size_t i = 0; i < sizeof(pci_ids_paths) / sizeof(pci_ids_paths[0]); ++i) {
+-        FILE *file = fopen(pci_ids_paths[i], "rb");
+-        if (file)
+-            return file;
++    const char *data_dirs = getenv("XDG_DATA_DIRS");
++    if (!data_dirs || data_dirs[0] == '\0')
++        data_dirs = "/usr/local/share:/usr/share"; /* default from the XDG base directory specification */
++
++    while (*data_dirs) {
++        const size_t dir_size = strcspn(data_dirs, ":");
++        if (dir_size > 0) {
++            for (size_t i = 0; i < sizeof(pci_ids_subpaths) / sizeof(pci_ids_subpaths[0]); ++i) {
++                char path[PATH_MAX];
++                if (snprintf(path, sizeof(path), "%.*s/%s", (int)dir_size, data_dirs, pci_ids_subpaths[i]) >= (int)sizeof(path))
++                    continue;
++
++                FILE *file = fopen(path, "rb");
++                if (file)
++                    return file;
++            }
++        }
++        data_dirs += dir_size;
++        if (*data_dirs == ':')
++            ++data_dirs;
+     }
+     return NULL;
+ }
